@@ -1,5 +1,13 @@
 # Synthetic Heart Failure + Type 2 Diabetes EHR Generator
 
+## Summary
+
+**The problem:** Building and testing clinical AI tools needs realistic patient records, but real records are protected. Many synthetic datasets are clinically nonsensical, for example a drug dose that ignores kidney function or a note that contradicts the lab values.
+
+**What this project does:** It generates fictional heart failure + type 2 diabetes patients whose structured data and multi-day clinical notes agree with each other and follow real clinical guidelines. Separate tools then audit every record against guidelines and drug labels, and compare the cohort statistically with real MIMIC-IV patients.
+
+**Built with:** Python, pandas, openpyxl, SciPy, scikit-learn, with optional local LLM checks via Ollama.
+
 Generates a **clinically consistent, fully synthetic EHR cohort** of adults admitted with heart
 failure (HF) who also have type 2 diabetes. It also includes independent tools that audit the
 cohort's clinical accuracy and measure how closely it resembles real-world data (MIMIC-IV).
