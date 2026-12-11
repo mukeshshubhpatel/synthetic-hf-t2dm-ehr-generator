@@ -50,6 +50,7 @@ There is one source of truth per patient, so notes and structured data always ag
 | `audit_cohort_v2.py` | Independent audit that reads only the Excel output and re-checks every row and note |
 | `verify_clinical_accuracy.py` | Guideline-based verification (AHA/ACC/HFSA, ADA, KDIGO, FDA labels): dose checks, data integrity, note cross-checks, realism bands, optional local-LLM triage. Also builds blinded clinician-review workbooks and scores them (Cohen's kappa) |
 | `mimic_fidelity_check.py` | Statistical fidelity vs. a real MIMIC-IV HF + T2DM cohort: SMD, KS, Wasserstein, Jensen–Shannon, real-vs-synthetic classifier AUC, pMSE, correlation differences |
+| `analysis/cohort_analytics.py` | Independent analytics and verification: integrity, dates, recalculated BMI/eGFR, note-vs-structured agreement, SDOH extracted from notes, realism checks, charts. Findings: `analysis/FINDINGS.md` |
 
 ## Usage
 
