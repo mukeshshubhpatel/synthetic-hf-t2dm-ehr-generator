@@ -50,6 +50,7 @@ There is one source of truth per patient, so notes and structured data always ag
 | `audit_cohort_v2.py` | Independent audit that reads only the Excel output and re-checks every row and note |
 | `verify_clinical_accuracy.py` | Guideline-based verification (AHA/ACC/HFSA, ADA, KDIGO, FDA labels): dose checks, data integrity, note cross-checks, realism bands, optional local-LLM triage. Also builds blinded clinician-review workbooks and scores them (Cohen's kappa) |
 | `mimic_fidelity_check.py` | Statistical fidelity vs. a real MIMIC-IV HF + T2DM cohort: SMD, KS, Wasserstein, Jensen–Shannon, real-vs-synthetic classifier AUC, pMSE, correlation differences |
+| `mimic_synthetic/` | **MIMIC-shaped cohort** built on the v2 engine: MIMIC-IV cohort make-up (from aggregate shares only), readmissions within a year, realistic unstructured notes with PHI annotations, and an independent clinical verifier. See `mimic_synthetic/README.md` |
 | `analysis/cohort_analytics.py` | Independent analytics and verification: integrity, dates, recalculated BMI/eGFR, note-vs-structured agreement, SDOH extracted from notes, realism checks, charts. Findings: `analysis/FINDINGS.md` |
 
 ## Usage
@@ -68,6 +69,7 @@ python mimic_fidelity_check.py --synthetic synthetic_hf_cohort_70patients_v2.xls
 - `synthetic_hf_cohort_50patients.xlsx`: base cohort
 - `synthetic_hf_cohort_70patients_v2.xlsx`: current 70-patient cohort
 - `verification_report_synthetic_hf_cohort_70patients_v2.xlsx`: verification results
+- `mimic_synthetic/mimic_synthetic_50patients.xlsx` and `mimic_synthetic_5patients.xlsx`: MIMIC-shaped cohorts with readmissions and realistic notes, plus their verification reports
 
 ## MIMIC-IV note
 
