@@ -441,6 +441,76 @@ def fig_detection(det_rows, S, out):
     plt.close(fig)
 
 
+
+def verify(real, syn, targets, demo, r, corr, det_row, feat_table) -> pd.DataFrame:
+    """Pass/fail checks for one synthetic cohort against MIMIC.
+
+    Rule for a share: the MIMIC value must fall inside the synthetic cohort's 95% Wilson interval,
+    i.e. the synthetic sample is statistically consistent with having come from a MIMIC-like population.
+    """
+    from scipy import stats
+    n = syn["n"]
+    rows = []
+
+    def add(group, check, s_val, m_val, rule, ok):
+        rows.append({"Group": group, "Check": check, "Synthetic": s_val, "MIMIC-IV": m_val,
+                     "Rule": rule, "Result": "PASS" if ok else "FAIL"})
+
+    sf = syn["features"]
+    for col, label in (("age", "Age"), ("los_days", "Length of stay")):
+        ks = stats.ks_2samp(sf[col], real[col])
+        smd = float(feat_table.set_index("Feature").loc[col, "SMD"])
+        add("Distribution", f"{label}: shape (KS test)", f"median {sf[col].median():.0f}", f"median {real[col].median():.0f}",
+            "KS p > 0.05", ks.pvalue > 0.05)
+        add("Distribution", f"{label}: mean (SMD)", f"{sf[col].mean():.1f}", f"{real[col].mean():.1f}",
+            "|SMD| < 0.1", abs(smd) < 0.1)
+
+    def share_check(group, label, k, total, m_pct):
+        lo, hi = mf.wilson(int(k), int(total))
+        add(group, label, f"{100 * k / total:.1f}% (CI {100 * lo:.0f}-{100 * hi:.0f})", f"{m_pct:.1f}%",
+            "MIMIC inside synthetic 95% CI", 100 * lo <= m_pct <= 100 * hi)
+
+    for c in ["female"] + list(mf.COMORBIDITIES):
+        share_check("Clinical" if c != "female" else "Demographics", NICE[c], sf[c].sum(), n, 100 * real[c].mean())
+    for _, row in demo.iterrows():
+        if row.Field == "Sex":
+            continue
+        k = round(row["Synthetic (delivered) %"] * n / 100)
+        share_check("Demographics", f"{row.Field}: {row.Category}", k, n, row["MIMIC-IV %"])
+
+    counts = syn["n_readmit"].clip(upper=5).map(lambda v: "5+" if v >= 5 else str(v))
+    for b in ["0", "1", "2", "3", "4", "5+"]:
+        share_check("Readmissions", f"{b} readmissions within 1 year", (counts == b).sum(), n,
+                    targets["readmissions_within_1y"].get(b, 0))
+    share_check("Readmissions", "Readmitted within 30 days", (syn["first_days"] <= 30).sum(), n, r["within30"][0])
+    nre = len(syn["readmits"])
+    for reason in ["Heart failure", "Other"]:
+        k = round(r["reasons"][1].get(reason, 0) * nre / 100)
+        share_check("Readmissions", f"Reason: {reason} (of {nre} readmissions)", k, nre, r["reasons"][0].get(reason, 0))
+    mt = targets["days_to_first_readmission"]
+    q = syn["first_days"].quantile([0.25, 0.75])
+    add("Readmissions", "Median days to first readmission", f"{syn['first_days'].median():.0f}", f"{mt['median']:.0f}",
+        "MIMIC median inside synthetic IQR", q[0.25] <= mt["median"] <= q[0.75])
+
+    # Fisher z interval on each synthetic r: with n = 50 a correlation's 95% interval is roughly +/-0.28 wide.
+    z = np.arctanh(corr["Synthetic r"].clip(-0.999, 0.999))
+    half = 1.96 / np.sqrt(max(n - 3, 1))
+    lo_r, hi_r = np.tanh(z - half), np.tanh(z + half)
+    inside = (corr["MIMIC r"] >= lo_r) & (corr["MIMIC r"] <= hi_r)
+    bad = corr[~inside]
+    allowed = int(np.ceil(0.05 * len(corr)))
+    add("Joint structure", f"Feature-pair correlations ({len(corr)} pairs)",
+        f"{len(corr) - len(bad)} of {len(corr)} consistent", "-",
+        f"MIMIC r inside synthetic 95% CI for all but <= {allowed} pairs (5% expected by chance)", len(bad) <= allowed)
+    for i, row in bad.iterrows():
+        add("Joint structure", f"  {row['Feature A']} x {row['Feature B']}",
+            f"r = {row['Synthetic r']:.2f} (CI {lo_r[i]:.2f} to {hi_r[i]:.2f})", f"r = {row['MIMIC r']:.2f}",
+            "MIMIC r inside synthetic 95% CI", False)
+    mean, lo, hi = det_row
+    add("Whole record", "Classifier can't tell synthetic from MIMIC", f"AUC {mean:.2f} (range {lo:.2f}-{hi:.2f})", "-",
+        "random-forest AUC < 0.6", mean < 0.6)
+    return pd.DataFrame(rows)
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -497,6 +567,10 @@ def main():
     det, drivers = pd.concat(det, ignore_index=True), pd.concat(drivers, ignore_index=True)
     fig_detection(det_rows, S, figs / "7_detection.png")
     sub_tab, sub_sum = mf.compare_subtype(real, sf)
+    corr_syn = corr if pf is None else fig_correlation(targets, sf, "Synthetic", figs / "_tmp_corr.png")
+    (figs / "_tmp_corr.png").unlink(missing_ok=True)
+    ver = verify(real, syn, targets, demo, r, corr_syn, det_rows[0], feat_tables[0])
+    n_pass, n_all = int((ver.Result == "PASS").sum()), len(ver)
 
     smd = feat_tables[-1]
     n_close = int((smd.SMD.abs() < 0.1).sum())
@@ -513,6 +587,7 @@ def main():
     })
 
     with pd.ExcelWriter(args.out / "comparison_tables.xlsx") as xw:
+        ver.to_excel(xw, sheet_name="Verification", index=False)
         demo.to_excel(xw, sheet_name="Demographics", index=False)
         como.to_excel(xw, sheet_name="Comorbidities", index=False)
         for name, t in zip([s[0] for s in S[1:]], feat_tables):
@@ -531,16 +606,25 @@ table.t th,table.t td{padding:4px 10px;border-bottom:1px solid #e7e7e7;text-alig
     pooled_txt = (f" and a pooled set of {pool['n']} synthetic patients from {len(pool_paths)} other seeds "
                   "(to show the generator's behaviour without small-sample noise)") if pool else ""
     rf_d, rf_p = det_rows[0], det_rows[-1]
+    ver_html = ver.to_html(index=False, border=0, classes="t").replace(
+        "<td>FAIL</td>", "<td style='color:#c23536;font-weight:600'>&#10007; FAIL</td>").replace(
+        "<td>PASS</td>", "<td style='color:#006c10'>&#10003; PASS</td>")
     body = f"""<h1>Synthetic HF + T2DM cohort vs MIMIC-IV</h1>
 <p class="sub">MIMIC-IV hosp cohort: heart failure as principal diagnosis with type 2 diabetes, first qualifying admission per patient
 (n = {len(real):,}). Compared with the delivered synthetic cohort (n = {syn['n']}){pooled_txt}.</p>
 <p class="note"><b>Private report.</b> It contains MIMIC-IV aggregate figures. Keep it out of git and do not share it
 outside people credentialed for MIMIC-IV. Every MIMIC figure is a share of the full cohort; no cell under 11 patients is shown.</p>
 
+<h2>Verification: {n_pass} of {n_all} checks pass</h2>
+<p>Each share passes when the MIMIC value falls inside the synthetic cohort's 95% confidence interval, meaning a
+{syn['n']}-patient sample drawn from a MIMIC-like population could plausibly look like this one. Internal clinical
+checks (audit_mimic_synthetic.py and verify_all_clinical.py) are run separately.</p>
+{ver_html}
+
 <h2>Summary</h2>
 <ul>
 <li><b>Marginal distributions match closely.</b> {n_close} of {len(smd)} features have a standardized mean difference under 0.1
-in the {'pooled' if pool else 'delivered'} cohort. Age, sex, insurance, marital status and comorbidity rates sit within a
+in the {'pooled' if pool else 'synthetic'} cohort. Age, sex, insurance, marital status and comorbidity rates sit within a
 few points of MIMIC. This is by design: the generator samples toward these MIMIC targets, so the match confirms the
 sampler works rather than proving realism on its own. Comorbidity shares are identical across seeds because the
 sampler allocates them by quota within each cohort.</li>
@@ -549,9 +633,8 @@ sampler allocates them by quota within each cohort.</li>
 <li><b>Detection.</b> A random forest separates the delivered cohort from MIMIC with AUC {rf_d[0]:.2f}
 (95% range {rf_d[1]:.2f}-{rf_d[2]:.2f}){f"; the pooled cohort gives {rf_p[0]:.2f} ({rf_p[1]:.2f}-{rf_p[2]:.2f})" if pool else ""}.
 0.5 means indistinguishable; below 0.6 is generally read as hard to tell apart. With only {syn['n']} synthetic
-patients the detector has too little to learn from, and an AUC under 0.5 is noise rather than a better result; the
-pooled figure is the one to quote. The random forest beats logistic regression on the pooled set, which points to
-interactions between features (mainly COPD and smoking) rather than any single marginal.</li>
+patients the detector has too little to learn from, and an AUC under 0.5 is noise rather than a better result.
+{"The pooled figure is the one to quote; the random forest beats logistic regression there, which points to interactions between features (mainly COPD and smoking)." if pool else "So this check passes, but it is weak evidence at this sample size."}</li>
 <li><b>Length of stay is capped.</b> The generator draws stays between 2 and 14 days, so
 {100 * (pf if pf is not None else sf).los_days.eq(14).mean():.0f}% of synthetic patients land on exactly 14 days and none stay
 longer, while MIMIC has a long tail past two weeks (see figure 1). Raising the upper bound in
@@ -584,6 +667,8 @@ note text are not compared here; adding labevents, omr, prescriptions and discha
         f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Synthetic vs MIMIC-IV</title><style>{css}</style></head>"
         f"<body>{body}</body></html>", encoding="utf-8")
     print(f"Wrote {args.out / 'report.html'}")
+    print(f"VERIFICATION: {n_pass}/{n_all} pass")
+    print(ver[ver.Result == "FAIL"].to_string(index=False))
     print(smd[["Feature", "Synthetic_value", "MIMIC_value", "SMD", "Rating"]].to_string(index=False))
     print(det.to_string(index=False))
     print(corr.head(8).to_string(index=False))
